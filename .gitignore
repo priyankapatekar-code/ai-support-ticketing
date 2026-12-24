@@ -1,0 +1,22 @@
+﻿node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local databases and environment secrets
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
+!.env.example
+
+# Generated test and tool files
+.pytest_cache/
+.coverage
+htmlcov/
