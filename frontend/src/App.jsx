@@ -306,7 +306,10 @@ function App() {
             </form>
           </section>}
           <section className="card detail-card">
-            <h2>Ticket details</h2>
+            <div className="section-heading">
+              <h2>Ticket details</h2>
+              {selectedTicket && <button className="secondary" type="button" onClick={() => { setSelectedTicket(null); setReply('') }}>Close details</button>}
+            </div>
             {detailLoading && <p className="muted" role="status">Loading ticket…</p>}
             {!selectedTicket && !detailLoading && <p className="muted">Choose a ticket from the list to view its details.</p>}
             {selectedTicket && <>

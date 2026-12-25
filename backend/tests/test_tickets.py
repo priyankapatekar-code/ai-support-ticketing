@@ -88,6 +88,16 @@ def test_customer_ticket_creation_persists_open_ticket_and_history(ticket_client
         assert [(item.field, item.old_value, item.new_value) for item in history] == [("status", None, "Open")]
 
 
+def test_category_input_is_trimmed_and_kept_as_free_text(ticket_client):
+    client, _TestingSession = ticket_client
+    login(client, "customer1@example.test", "customer-pass")
+
+    response = create_ticket(client, category="  Account access  ")
+
+    assert response.status_code == 201
+    assert response.json()["category"] == "Account access"
+
+
 def test_customers_only_list_and_open_their_own_tickets(ticket_client):
     client, _TestingSession = ticket_client
     login(client, "customer1@example.test", "customer-pass")

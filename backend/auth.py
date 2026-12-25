@@ -25,6 +25,8 @@ def get_jwt_secret() -> str:
     secret = os.getenv("JWT_SECRET_KEY")
     if not secret:
         raise RuntimeError("JWT_SECRET_KEY must be set in the backend environment")
+    if len(secret.encode("utf-8")) < 32:
+        raise RuntimeError("JWT_SECRET_KEY must contain at least 32 bytes")
     return secret
 
 

@@ -8,7 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import main
-from auth import AUTH_COOKIE_NAME, CSRF_COOKIE_NAME, hash_password
+from auth import AUTH_COOKIE_NAME, CSRF_COOKIE_NAME, get_jwt_secret, hash_password
 from database import Base, get_db
 from models import User
 
@@ -153,3 +153,33 @@ def test_demo_account_seeding_is_idempotent(monkeypatch):
         assert sum(user.role == "agent" for user in users) == 2
         assert all(user.password_hash.startswith("pbkdf2_sha256$") for user in users)
     test_engine.dispose()
+
+
+@pytest.mark.parametrize("secret", [None, "too-short"])
+def test_jwt_secret_rejects_missing_or_weak_configuration(monkeypatch, secret):
+    if secret is None:
+        monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
+        expected_message = "must be set"
+    else:
+        monkeypatch.setenv("JWT_SECRET_KEY", secret)
+        expected_message = "at least 32 bytes"
+
+    with pytest.raises(RuntimeError, match=expected_message):
+        get_jwt_secret()
+
+
+def test_app_fails_before_database_initialization_when_jwt_secret_is_missing(monkeypatch):
+    initialized = False
+
+    def mark_initialized():
+        nonlocal initialized
+        initialized = True
+
+    monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
+    monkeypatch.setattr(main, "init_db", mark_initialized)
+
+    with pytest.raises(RuntimeError, match="JWT_SECRET_KEY must be set"):
+        with TestClient(main.app):
+            pass
+
+    assert initialized is False

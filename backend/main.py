@@ -14,6 +14,7 @@ from auth import (
     CSRF_COOKIE_NAME,
     create_access_token,
     get_current_user,
+    get_jwt_secret,
     hash_password,
     require_csrf,
     require_role,
@@ -144,6 +145,8 @@ def seed_demo_users() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # Fail before opening or creating the local database if auth is misconfigured.
+    get_jwt_secret()
     init_db()
     seed_demo_users()
     yield
