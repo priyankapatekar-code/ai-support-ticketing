@@ -7,7 +7,7 @@ from sqlalchemy.pool import StaticPool
 import main
 from auth import hash_password
 from database import Base, get_db
-from models import Ticket, TicketHistory, User
+from models import Ticket, TicketHistory, TicketMessage, User
 
 
 @pytest.fixture
@@ -122,6 +122,84 @@ def test_agents_can_view_every_ticket_and_list_assignable_agents(ticket_client):
     }
 
 
+def test_customer_and_agent_exchange_public_replies_in_chronological_order(ticket_client):
+    client, TestingSession = ticket_client
+    login(client, "customer1@example.test", "customer-pass")
+    ticket = create_ticket(client).json()
+    customer_reply = client.post(
+        f"/api/customer/tickets/{ticket['id']}/messages",
+        json={"message": "  More details here.  ", "sender_id": 3},
+        headers=csrf_headers(client),
+    )
+    assert customer_reply.status_code == 201
+    assert customer_reply.json()["message"] == "More details here."
+    assert customer_reply.json()["sender_id"] == 1
+
+    client.cookies.clear()
+    login(client, "agent1@example.test", "agent-pass")
+    agent_reply = client.post(
+        f"/api/agent/tickets/{ticket['id']}/messages",
+        json={"message": "We are looking into this."},
+        headers=csrf_headers(client),
+    )
+    assert agent_reply.status_code == 201
+    detail = client.get(f"/api/agent/tickets/{ticket['id']}").json()
+    assert [item["message"] for item in detail["messages"]] == [
+        "More details here.", "We are looking into this."
+    ]
+    assert [item["sender_name"] for item in detail["messages"]] == ["Customer One", "Agent One"]
+    assert detail["messages"] == sorted(detail["messages"], key=lambda item: (item["created_at"], item["id"]))
+    with TestingSession() as db:
+        rows = db.scalars(select(TicketMessage).where(TicketMessage.ticket_id == ticket["id"])).all()
+        assert [(row.sender_id, row.message) for row in rows] == [
+            (1, "More details here."), (3, "We are looking into this.")
+        ]
+        assert all(row.created_at is not None for row in rows)
+
+
+def test_reply_permissions_empty_messages_and_csrf_are_enforced(ticket_client):
+    client, _TestingSession = ticket_client
+    login(client, "customer1@example.test", "customer-pass")
+    ticket = create_ticket(client).json()
+    customer_path = f"/api/customer/tickets/{ticket['id']}/messages"
+    agent_path = f"/api/agent/tickets/{ticket['id']}/messages"
+    assert client.post(customer_path, json={"message": " "}, headers=csrf_headers(client)).status_code == 422
+    assert client.post(customer_path, json={"message": "no csrf"}).status_code == 403
+    assert client.post(agent_path, json={"message": "wrong role"}, headers=csrf_headers(client)).status_code == 403
+
+    client.cookies.clear()
+    login(client, "customer2@example.test", "customer-pass")
+    assert client.get(f"/api/customer/tickets/{ticket['id']}").status_code == 404
+    assert client.post(customer_path, json={"message": "not mine"}, headers=csrf_headers(client)).status_code == 404
+
+    client.cookies.clear()
+    login(client, "agent1@example.test", "agent-pass")
+    assert client.post(agent_path, json={"message": " "}, headers=csrf_headers(client)).status_code == 422
+    assert client.post("/api/agent/tickets/999/messages", json={"message": "missing"}, headers=csrf_headers(client)).status_code == 404
+
+
+def test_history_detail_has_actor_and_stable_order_and_unchanged_values_do_not_duplicate(ticket_client):
+    client, TestingSession = ticket_client
+    login(client, "customer1@example.test", "customer-pass")
+    ticket = create_ticket(client).json()
+    client.cookies.clear()
+    login(client, "agent1@example.test", "agent-pass")
+    status_path = f"/api/agent/tickets/{ticket['id']}/status"
+    client.patch(status_path, json={"status": "Open"}, headers=csrf_headers(client))
+    client.patch(status_path, json={"status": "In Progress"}, headers=csrf_headers(client))
+    client.patch(f"/api/agent/tickets/{ticket['id']}/assignment", json={"assignee_id": 4}, headers=csrf_headers(client))
+    detail = client.get(f"/api/agent/tickets/{ticket['id']}").json()
+    assert detail["history"] == sorted(detail["history"], key=lambda item: (item["created_at"], item["id"]))
+    assert [entry["field"] for entry in detail["history"]] == ["status", "status", "assignee_id"]
+    assert all(entry["changed_by"] in (1, 3) and entry["changed_by_name"] for entry in detail["history"])
+    assert all(entry["created_at"] for entry in detail["history"])
+    with TestingSession() as db:
+        status_rows = db.scalars(select(TicketHistory).where(
+            TicketHistory.ticket_id == ticket["id"], TicketHistory.field == "status"
+        )).all()
+        assert [(row.old_value, row.new_value) for row in status_rows] == [(None, "Open"), ("Open", "In Progress")]
+
+
 def test_agent_assignments_only_accept_support_agents_and_record_history(ticket_client):
     client, TestingSession = ticket_client
     login(client, "customer1@example.test", "customer-pass")
@@ -144,6 +222,42 @@ def test_agent_assignments_only_accept_support_agents_and_record_history(ticket_
         assert [(row.old_value, row.new_value) for row in rows] == [(None, "4"), ("4", "3")]
         persisted = db.get(Ticket, ticket["id"])
         assert persisted.assignee_id == 3 and persisted.updated_at is not None
+
+
+def test_agent_ticket_updates_keep_full_detail_available_after_summary_response(ticket_client):
+    client, _TestingSession = ticket_client
+    login(client, "customer1@example.test", "customer-pass")
+    ticket = create_ticket(client).json()
+    client.post(
+        f"/api/customer/tickets/{ticket['id']}/messages",
+        json={"message": "Please see my original reply."},
+        headers=csrf_headers(client),
+    )
+    client.cookies.clear()
+    login(client, "agent1@example.test", "agent-pass")
+
+    for expected_history_fields, (path, payload) in enumerate((
+        ("assignment", {"assignee_id": 4}),
+        ("status", {"status": "In Progress"}),
+    ), start=1):
+        response = client.patch(
+            f"/api/agent/tickets/{ticket['id']}/{path}",
+            json=payload,
+            headers=csrf_headers(client),
+        )
+        assert response.status_code == 200
+        assert "messages" not in response.json()
+        assert "history" not in response.json()
+
+        detail = client.get(f"/api/agent/tickets/{ticket['id']}").json()
+        assert [message["message"] for message in detail["messages"]] == [
+            "Please see my original reply."
+        ]
+        assert [entry["field"] for entry in detail["history"]] == (
+            ["status", "assignee_id"]
+            if expected_history_fields == 1
+            else ["status", "assignee_id", "status"]
+        )
 
 
 @pytest.mark.parametrize("ticket_status", ["Open", "In Progress", "Resolved", "Closed"])

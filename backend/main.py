@@ -20,7 +20,7 @@ from auth import (
     verify_password,
 )
 from database import SessionLocal, get_db, init_db
-from models import Ticket, TicketHistory, User
+from models import Ticket, TicketHistory, TicketMessage, User
 
 DEMO_ACCOUNTS = (
     ("Avery Customer", "avery@example.test", "CustomerPass123!", "customer"),
@@ -66,6 +66,18 @@ class TicketStatusRequest(BaseModel):
     status: str = Field(pattern="^(Open|In Progress|Resolved|Closed)$")
 
 
+class TicketMessageRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=10000)
+
+    @field_validator("message")
+    @classmethod
+    def trim_message(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Message cannot be blank")
+        return value
+
+
 def ticket_data(ticket: Ticket) -> dict[str, object]:
     return {
         "id": ticket.id,
@@ -81,6 +93,43 @@ def ticket_data(ticket: Ticket) -> dict[str, object]:
         "created_at": ticket.created_at,
         "updated_at": ticket.updated_at,
     }
+
+
+def ticket_detail_data(ticket: Ticket, db: Session) -> dict[str, object]:
+    data = ticket_data(ticket)
+    messages = db.scalars(
+        select(TicketMessage)
+        .where(TicketMessage.ticket_id == ticket.id)
+        .order_by(TicketMessage.created_at, TicketMessage.id)
+    ).all()
+    history = db.scalars(
+        select(TicketHistory)
+        .where(TicketHistory.ticket_id == ticket.id)
+        .order_by(TicketHistory.created_at, TicketHistory.id)
+    ).all()
+    data["messages"] = [
+        {
+            "id": message.id,
+            "sender_id": message.sender_id,
+            "sender_name": message.sender.name,
+            "message": message.message,
+            "created_at": message.created_at,
+        }
+        for message in messages
+    ]
+    data["history"] = [
+        {
+            "id": entry.id,
+            "changed_by": entry.changed_by,
+            "changed_by_name": entry.changed_by_user.name,
+            "field": entry.field,
+            "old_value": entry.old_value,
+            "new_value": entry.new_value,
+            "created_at": entry.created_at,
+        }
+        for entry in history
+    ]
+    return data
 
 
 def seed_demo_users() -> None:
@@ -201,7 +250,7 @@ def create_ticket(
     db.add(TicketHistory(ticket_id=ticket.id, changed_by=user.id, field="status", old_value=None, new_value="Open"))
     db.commit()
     db.refresh(ticket)
-    return ticket_data(ticket)
+    return ticket_detail_data(ticket, db)
 
 
 @app.get("/api/customer/tickets/{ticket_id}")
@@ -213,7 +262,59 @@ def customer_ticket_detail(
     ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id, Ticket.customer_id == user.id))
     if ticket is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
-    return ticket_data(ticket)
+    return ticket_detail_data(ticket, db)
+
+
+@app.post("/api/customer/tickets/{ticket_id}/messages", status_code=status.HTTP_201_CREATED)
+def customer_reply(
+    ticket_id: int,
+    payload: TicketMessageRequest,
+    request: Request,
+    user: Annotated[User, Depends(require_role("customer"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, object]:
+    require_csrf(request)
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id, Ticket.customer_id == user.id))
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    message = TicketMessage(ticket_id=ticket.id, sender_id=user.id, message=payload.message)
+    db.add(message)
+    ticket.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(message)
+    return {
+        "id": message.id,
+        "sender_id": message.sender_id,
+        "sender_name": user.name,
+        "message": message.message,
+        "created_at": message.created_at,
+    }
+
+
+@app.post("/api/agent/tickets/{ticket_id}/messages", status_code=status.HTTP_201_CREATED)
+def agent_reply(
+    ticket_id: int,
+    payload: TicketMessageRequest,
+    request: Request,
+    user: Annotated[User, Depends(require_role("agent"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, object]:
+    require_csrf(request)
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    message = TicketMessage(ticket_id=ticket.id, sender_id=user.id, message=payload.message)
+    db.add(message)
+    ticket.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(message)
+    return {
+        "id": message.id,
+        "sender_id": message.sender_id,
+        "sender_name": user.name,
+        "message": message.message,
+        "created_at": message.created_at,
+    }
 
 
 @app.get("/api/agent/tickets")
@@ -234,7 +335,7 @@ def agent_ticket_detail(
     ticket = db.get(Ticket, ticket_id)
     if ticket is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
-    return ticket_data(ticket)
+    return ticket_detail_data(ticket, db)
 
 
 @app.get("/api/agent/agents")

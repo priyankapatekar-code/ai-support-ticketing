@@ -21,6 +21,7 @@ function App() {
   const [description, setDescription] = useState('')
   const [category, setCategory] = useState('General')
   const [priority, setPriority] = useState('Medium')
+  const [reply, setReply] = useState('')
 
   async function loadCsrfToken() {
     const data = await readJson(await fetch('/api/auth/csrf'))
@@ -85,6 +86,7 @@ function App() {
       setUser(null)
       setTickets([])
       setSelectedTicket(null)
+      setReply('')
       window.history.replaceState({}, '', '/')
       setPassword('')
     } catch (requestError) {
@@ -104,7 +106,7 @@ function App() {
       setSubject('')
       setDescription('')
       await loadTickets()
-      setSelectedTicket(created)
+      await openTicket(created.id)
     } catch (requestError) {
       setError(requestError.message)
     }
@@ -118,11 +120,45 @@ function App() {
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
         body: JSON.stringify(field === 'status' ? { status: value } : { assignee_id: Number(value) }),
       })
-      setSelectedTicket(await readJson(response))
+      await readJson(response)
       await loadTickets()
+      await openTicket(selectedTicket.id)
     } catch (requestError) {
       setError(requestError.message)
     }
+  }
+
+  async function sendReply(event) {
+    event.preventDefault()
+    if (!selectedTicket) return
+    setError('')
+    if (!reply.trim()) {
+      setError('Please enter a message before sending.')
+      return
+    }
+    try {
+      const path = user.role === 'agent'
+        ? `/api/agent/tickets/${selectedTicket.id}/messages`
+        : `/api/customer/tickets/${selectedTicket.id}/messages`
+      await readJson(await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ message: reply }),
+      }))
+      setReply('')
+      await loadTickets()
+      await openTicket(selectedTicket.id)
+    } catch (requestError) {
+      setError(requestError.message)
+    }
+  }
+
+  function historyValue(field, value) {
+    if (field === 'assignee_id') {
+      if (value === null) return 'Unassigned'
+      return agents.find((agent) => String(agent.id) === value)?.name || `Agent #${value}`
+    }
+    return value ?? 'unset'
   }
 
   if (loading) return <main className="page"><p role="status">Loading...</p></main>
@@ -159,7 +195,7 @@ function App() {
         <div><p className="eyebrow">Support Ticketing</p><h1>{isAgent ? 'Agent workspace' : 'Customer portal'}</h1></div>
         <div className="account"><span>{user.name} ({user.email})</span><button className="secondary" onClick={handleLogout}>Log out</button></div>
       </header>
-      {error && <p className="error global-error" role="alert">{error}</p>}
+      {error && error !== 'Please enter a message before sending.' && <p className="error global-error" role="alert">{error}</p>}
       <div className="columns">
         <section className="card ticket-list">
           <div className="section-heading"><h2>{isAgent ? 'All tickets' : 'My tickets'}</h2><span>{tickets.length}</span></div>
@@ -213,6 +249,33 @@ function App() {
                   <option>Open</option><option>In Progress</option><option>Resolved</option><option>Closed</option>
                 </select>
               </div>}
+              <section className="ticket-section">
+                <h3>Conversation</h3>
+                {selectedTicket.messages.length === 0 && <p className="muted">No replies yet.</p>}
+                <div className="message-list">
+                  {selectedTicket.messages.map((message) => <article className="message-item" key={message.id}>
+                    <div className="message-heading"><strong>{message.sender_name}</strong><time>{new Date(message.created_at).toLocaleString()}</time></div>
+                    <p>{message.message}</p>
+                  </article>)}
+                </div>
+                <form onSubmit={sendReply}>
+                  <label htmlFor="reply">Public reply</label>
+                  <textarea id="reply" rows="3" maxLength="10000" required value={reply} onChange={(event) => setReply(event.target.value)} />
+                  {error === 'Please enter a message before sending.' && <p className="error" role="alert">{error}</p>}
+                  <button type="submit">Send reply</button>
+                </form>
+              </section>
+              <section className="ticket-section">
+                <h3>History</h3>
+                {selectedTicket.history.length === 0 && <p className="muted">No changes recorded.</p>}
+                <ol className="history-list">
+                  {selectedTicket.history.map((entry) => <li key={entry.id}>
+                    <strong>{entry.changed_by_name}</strong> changed {entry.field.replace('_id', '')}
+                    {' '}from {historyValue(entry.field, entry.old_value)} to {historyValue(entry.field, entry.new_value)}
+                    <time>{new Date(entry.created_at).toLocaleString()}</time>
+                  </li>)}
+                </ol>
+              </section>
             </>}
           </section>
         </div>

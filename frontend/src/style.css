@@ -43,6 +43,15 @@ button.secondary { background: #e2e8f0; color: #0f172a; }
 .ticket-facts dd { margin: .25rem 0 0; font-weight: 600; }
 .agent-controls { display: grid; grid-template-columns: minmax(100px, .7fr) 1.3fr; align-items: center; gap: .75rem; padding-top: 1rem; border-top: 1px solid #e2e8f0; }
 .agent-controls label { margin: 0; }
+.ticket-section { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid #e2e8f0; }
+.ticket-section h3 { margin-bottom: .75rem; }
+.message-list, .history-list { display: grid; gap: .65rem; padding: 0; margin: 0; list-style: none; }
+.message-item, .history-list li { padding: .8rem; border-radius: .55rem; background: #f8fafc; }
+.message-heading { display: flex; justify-content: space-between; gap: .75rem; color: #475569; font-size: .85rem; }
+.message-heading time, .history-list time { color: #64748b; font-size: .78rem; }
+.message-item p { margin: .5rem 0 0; white-space: pre-wrap; line-height: 1.5; }
+.history-list li { display: grid; gap: .25rem; font-size: .9rem; }
+.ticket-section form { margin-top: .8rem; }
 @media (max-width: 760px) {
   .workspace { padding: 1.25rem .8rem; }
   .topbar, .account { align-items: flex-start; flex-direction: column; }
