@@ -17,6 +17,11 @@ function App() {
   const [tickets, setTickets] = useState([])
   const [selectedTicket, setSelectedTicket] = useState(null)
   const [agents, setAgents] = useState([])
+  const [dashboard, setDashboard] = useState(null)
+  const [dashboardLoading, setDashboardLoading] = useState(false)
+  const [dashboardError, setDashboardError] = useState('')
+  const [filters, setFilters] = useState({ status: '', priority: '', assignee: '' })
+  const [detailLoading, setDetailLoading] = useState(false)
   const [subject, setSubject] = useState('')
   const [description, setDescription] = useState('')
   const [category, setCategory] = useState('General')
@@ -35,9 +40,29 @@ function App() {
     setTickets(await readJson(await fetch(path)))
   }
 
+  async function loadDashboard() {
+    setDashboardLoading(true)
+    setDashboardError('')
+    try {
+      setDashboard(await readJson(await fetch('/api/agent/dashboard')))
+    } catch (requestError) {
+      setDashboardError(requestError.message)
+    } finally {
+      setDashboardLoading(false)
+    }
+  }
+
   async function openTicket(ticketId) {
     const path = user.role === 'agent' ? `/api/agent/tickets/${ticketId}` : `/api/customer/tickets/${ticketId}`
-    setSelectedTicket(await readJson(await fetch(path)))
+    setDetailLoading(true)
+    setError('')
+    try {
+      setSelectedTicket(await readJson(await fetch(path)))
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setDetailLoading(false)
+    }
   }
 
   useEffect(() => {
@@ -50,7 +75,10 @@ function App() {
         if (currentUser) {
           window.history.replaceState({}, '', currentUser.role === 'agent' ? '/agent' : '/customer')
           await loadTickets(currentUser)
-          if (currentUser.role === 'agent') setAgents(await readJson(await fetch('/api/agent/agents')))
+          if (currentUser.role === 'agent') {
+            setAgents(await readJson(await fetch('/api/agent/agents')))
+            await loadDashboard()
+          }
         }
       })
       .catch(() => setError('Cannot reach the support API. Start FastAPI on port 8000.'))
@@ -70,7 +98,10 @@ function App() {
       setUser(result)
       window.history.replaceState({}, '', result.role === 'agent' ? '/agent' : '/customer')
       await loadTickets(result)
-      if (result.role === 'agent') setAgents(await readJson(await fetch('/api/agent/agents')))
+      if (result.role === 'agent') {
+        setAgents(await readJson(await fetch('/api/agent/agents')))
+        await loadDashboard()
+      }
     } catch (requestError) {
       setError(requestError.message)
     }
@@ -85,6 +116,7 @@ function App() {
       }))
       setUser(null)
       setTickets([])
+      setDashboard(null)
       setSelectedTicket(null)
       setReply('')
       window.history.replaceState({}, '', '/')
@@ -122,7 +154,7 @@ function App() {
       })
       await readJson(response)
       await loadTickets()
-      await openTicket(selectedTicket.id)
+      await Promise.all([loadDashboard(), openTicket(selectedTicket.id)])
     } catch (requestError) {
       setError(requestError.message)
     }
@@ -189,6 +221,31 @@ function App() {
   }
 
   const isAgent = user.role === 'agent'
+  const visibleTickets = tickets.filter((ticket) => (
+    (!filters.status || ticket.status === filters.status)
+    && (!filters.priority || ticket.priority === filters.priority)
+    && (!filters.assignee || (filters.assignee === 'unassigned'
+      ? ticket.assignee_id === null
+      : String(ticket.assignee_id) === filters.assignee))
+  ))
+  const filteredDashboard = dashboard && {
+    by_status: dashboard.by_status.map((item) => ({
+      ...item,
+      count: visibleTickets.filter((ticket) => ticket.status === item.status).length,
+    })),
+    by_priority: dashboard.by_priority.map((item) => ({
+      ...item,
+      count: visibleTickets.filter((ticket) => ticket.priority === item.priority).length,
+    })),
+    by_assignee: dashboard.by_assignee.map((item) => ({
+      ...item,
+      count: visibleTickets.filter((ticket) => (
+        item.assignee_id === null
+          ? ticket.assignee_id === null
+          : ticket.assignee_id === item.assignee_id
+      )).length,
+    })),
+  }
   return (
     <main className="workspace">
       <header className="topbar">
@@ -199,16 +256,41 @@ function App() {
       <div className="columns">
         <section className="card ticket-list">
           <div className="section-heading"><h2>{isAgent ? 'All tickets' : 'My tickets'}</h2><span>{tickets.length}</span></div>
-          {tickets.length === 0 && <p className="muted">No tickets yet.</p>}
-          {tickets.map((ticket) => (
+          {isAgent && <div className="filters">
+            <label htmlFor="filter-status">Status</label>
+            <select id="filter-status" value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value })}><option value="">All statuses</option><option>Open</option><option>In Progress</option><option>Resolved</option><option>Closed</option></select>
+            <label htmlFor="filter-priority">Priority</label>
+            <select id="filter-priority" value={filters.priority} onChange={(event) => setFilters({ ...filters, priority: event.target.value })}><option value="">All priorities</option><option>Low</option><option>Medium</option><option>High</option></select>
+            <label htmlFor="filter-assignee">Assignee</label>
+            <select id="filter-assignee" value={filters.assignee} onChange={(event) => setFilters({ ...filters, assignee: event.target.value })}><option value="">All assignees</option><option value="unassigned">Unassigned</option>{agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}</select>
+            {(filters.status || filters.priority || filters.assignee) && <button className="text-button" type="button" onClick={() => setFilters({ status: '', priority: '', assignee: '' })}>Clear filters</button>}
+          </div>}
+          {tickets.length === 0 && <p className="muted empty-state">No tickets yet.</p>}
+          {tickets.length > 0 && visibleTickets.length === 0 && <p className="muted empty-state">No tickets match these filters.</p>}
+          {visibleTickets.map((ticket) => (
             <button className={`ticket-row ${selectedTicket?.id === ticket.id ? 'selected' : ''}`} key={ticket.id} onClick={() => openTicket(ticket.id)}>
               <strong>#{ticket.id} {ticket.subject}</strong>
-              <span>{ticket.status} · {ticket.priority}</span>
-              {isAgent && <small>{ticket.customer_name}</small>}
+              <span className="ticket-row-meta"><span className={`status-badge status-${ticket.status.toLowerCase().replaceAll(' ', '-')}`}>{ticket.status}</span><span>{ticket.priority} priority</span></span>
+              <small>{isAgent ? `${ticket.customer_name} · ${ticket.assignee_name || 'Unassigned'}` : `${ticket.status} · ${ticket.priority}`}</small>
             </button>
           ))}
         </section>
         <div className="main-column">
+          {isAgent && <section className="card dashboard">
+            <div className="dashboard-heading">
+              <div><p className="eyebrow">Overview</p><h2>Ticket dashboard</h2></div>
+              <strong className="total-count">
+                {dashboardLoading && !dashboard ? 'Loading…' : `${visibleTickets.length} matching · ${dashboard?.total_tickets ?? tickets.length} total`}
+              </strong>
+            </div>
+            {dashboardError && <p className="error" role="alert">Dashboard unavailable: {dashboardError}</p>}
+            {dashboardLoading && !dashboard && <p className="muted" role="status">Loading ticket statistics…</p>}
+            {!dashboardLoading && !dashboardError && filteredDashboard && <div className="dashboard-groups">
+              <section><h3>By status</h3><div className="stat-list">{filteredDashboard.by_status.map((item) => <div className="stat-row" key={item.status}><span className={`status-badge status-${item.status.toLowerCase().replaceAll(' ', '-')}`}>{item.status}</span><strong>{item.count}</strong></div>)}</div></section>
+              <section><h3>By priority</h3><div className="stat-list">{filteredDashboard.by_priority.map((item) => <div className="stat-row" key={item.priority}><span>{item.priority}</span><strong>{item.count}</strong></div>)}</div></section>
+              <section><h3>By assignee</h3><div className="stat-list">{filteredDashboard.by_assignee.map((item) => <div className="stat-row" key={item.assignee_id ?? 'unassigned'}><span>{item.assignee_name}</span><strong>{item.count}</strong></div>)}</div></section>
+            </div>}
+          </section>}
           {!isAgent && <section className="card">
             <h2>Create a ticket</h2>
             <form onSubmit={handleCreateTicket}>
@@ -225,10 +307,12 @@ function App() {
           </section>}
           <section className="card detail-card">
             <h2>Ticket details</h2>
-            {!selectedTicket && <p className="muted">Choose a ticket from the list to view its details.</p>}
+            {detailLoading && <p className="muted" role="status">Loading ticket…</p>}
+            {!selectedTicket && !detailLoading && <p className="muted">Choose a ticket from the list to view its details.</p>}
             {selectedTicket && <>
               <p className="eyebrow">Ticket #{selectedTicket.id}</p>
               <h3>{selectedTicket.subject}</h3>
+              <div className="detail-badges"><span className={`status-badge status-${selectedTicket.status.toLowerCase().replaceAll(' ', '-')}`}>{selectedTicket.status}</span><span className={`priority-badge priority-${selectedTicket.priority.toLowerCase()}`}>{selectedTicket.priority} priority</span></div>
               <p className="ticket-description">{selectedTicket.description}</p>
               <dl className="ticket-facts">
                 <div><dt>Status</dt><dd>{selectedTicket.status}</dd></div>

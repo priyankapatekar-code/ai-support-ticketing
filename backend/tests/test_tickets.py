@@ -122,6 +122,59 @@ def test_agents_can_view_every_ticket_and_list_assignable_agents(ticket_client):
     }
 
 
+def test_agent_dashboard_counts_status_priority_and_assignee_including_unassigned(ticket_client):
+    client, _TestingSession = ticket_client
+    login(client, "customer1@example.test", "customer-pass")
+    first = create_ticket(client, priority="High").json()
+    second = create_ticket(client, subject="Billing question", priority="Medium").json()
+    client.cookies.clear()
+    login(client, "customer2@example.test", "customer-pass")
+    third = create_ticket(client, subject="Access issue", priority="High").json()
+
+    client.cookies.clear()
+    login(client, "agent1@example.test", "agent-pass")
+    headers = csrf_headers(client)
+    client.patch(
+        f"/api/agent/tickets/{first['id']}/assignment", json={"assignee_id": 3}, headers=headers
+    )
+    client.patch(
+        f"/api/agent/tickets/{second['id']}/assignment", json={"assignee_id": 4}, headers=headers
+    )
+    client.patch(
+        f"/api/agent/tickets/{second['id']}/status", json={"status": "In Progress"}, headers=headers
+    )
+
+    response = client.get("/api/agent/dashboard")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "total_tickets": 3,
+        "by_status": [
+            {"status": "Open", "count": 2},
+            {"status": "In Progress", "count": 1},
+            {"status": "Resolved", "count": 0},
+            {"status": "Closed", "count": 0},
+        ],
+        "by_priority": [
+            {"priority": "Low", "count": 0},
+            {"priority": "Medium", "count": 1},
+            {"priority": "High", "count": 2},
+        ],
+        "by_assignee": [
+            {"assignee_id": 3, "assignee_name": "Agent One", "count": 1},
+            {"assignee_id": 4, "assignee_name": "Agent Two", "count": 1},
+            {"assignee_id": None, "assignee_name": "Unassigned", "count": 1},
+        ],
+    }
+
+
+def test_agent_dashboard_requires_agent_role(ticket_client):
+    client, _TestingSession = ticket_client
+    assert client.get("/api/agent/dashboard").status_code == 401
+    login(client, "customer1@example.test", "customer-pass")
+    assert client.get("/api/agent/dashboard").status_code == 403
+
+
 def test_customer_and_agent_exchange_public_replies_in_chronological_order(ticket_client):
     client, TestingSession = ticket_client
     login(client, "customer1@example.test", "customer-pass")

@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from auth import (
@@ -345,6 +345,50 @@ def available_agents(
 ) -> list[dict[str, str | int]]:
     agents = db.scalars(select(User).where(User.role == "agent").order_by(User.name)).all()
     return [public_user(agent) for agent in agents]
+
+
+@app.get("/api/agent/dashboard")
+def agent_dashboard(
+    _user: Annotated[User, Depends(require_role("agent"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, object]:
+    status_counts = dict(db.execute(
+        select(Ticket.status, func.count(Ticket.id)).group_by(Ticket.status)
+    ).all())
+    priority_counts = dict(db.execute(
+        select(Ticket.priority, func.count(Ticket.id)).group_by(Ticket.priority)
+    ).all())
+    assignee_counts = db.execute(
+        select(User.id, User.name, func.count(Ticket.id))
+        .outerjoin(Ticket, Ticket.assignee_id == User.id)
+        .where(User.role == "agent")
+        .group_by(User.id, User.name)
+        .order_by(User.name)
+    ).all()
+    unassigned_count = db.scalar(
+        select(func.count(Ticket.id)).where(Ticket.assignee_id.is_(None))
+    ) or 0
+
+    by_status = [
+        {"status": value, "count": status_counts.get(value, 0)}
+        for value in ("Open", "In Progress", "Resolved", "Closed")
+    ]
+    by_priority = [
+        {"priority": value, "count": priority_counts.get(value, 0)}
+        for value in ("Low", "Medium", "High")
+    ]
+    by_assignee = [
+        {"assignee_id": agent_id, "assignee_name": name, "count": count}
+        for agent_id, name, count in assignee_counts
+    ]
+    by_assignee.append({"assignee_id": None, "assignee_name": "Unassigned", "count": unassigned_count})
+
+    return {
+        "total_tickets": sum(item["count"] for item in by_status),
+        "by_status": by_status,
+        "by_priority": by_priority,
+        "by_assignee": by_assignee,
+    }
 
 
 @app.patch("/api/agent/tickets/{ticket_id}/assignment")
