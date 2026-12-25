@@ -107,15 +107,15 @@ def test_missing_and_expired_jwts_are_rejected(client, monkeypatch):
     assert client.get("/api/auth/me").status_code == 401
 
 
-def test_backend_role_restrictions_apply_to_protected_placeholders(client):
+def test_backend_role_restrictions_apply_to_ticket_routes(client):
     assert login(client).status_code == 200
-    assert client.get("/api/customer/placeholder").status_code == 200
-    assert client.get("/api/agent/placeholder").status_code == 403
+    assert client.get("/api/customer/tickets").status_code == 200
+    assert client.get("/api/agent/tickets").status_code == 403
 
     client.cookies.clear()
     assert login(client, "agent@example.test", "agent-pass").status_code == 200
-    assert client.get("/api/agent/placeholder").status_code == 200
-    assert client.get("/api/customer/placeholder").status_code == 403
+    assert client.get("/api/agent/tickets").status_code == 200
+    assert client.get("/api/customer/tickets").status_code == 403
 
 
 def test_logout_requires_csrf_and_clears_authentication_cookie(client):

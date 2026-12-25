@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import secrets
+from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
@@ -19,7 +20,7 @@ from auth import (
     verify_password,
 )
 from database import SessionLocal, get_db, init_db
-from models import User
+from models import Ticket, TicketHistory, User
 
 DEMO_ACCOUNTS = (
     ("Avery Customer", "avery@example.test", "CustomerPass123!", "customer"),
@@ -40,6 +41,46 @@ class LoginRequest(BaseModel):
         if "@" not in normalized or "." not in normalized.rsplit("@", 1)[-1]:
             raise ValueError("Enter a valid email address")
         return normalized
+
+
+class TicketCreateRequest(BaseModel):
+    subject: str = Field(min_length=1, max_length=200)
+    description: str = Field(min_length=1, max_length=10000)
+    category: str = Field(min_length=1, max_length=100)
+    priority: str = Field(pattern="^(Low|Medium|High)$")
+
+    @field_validator("subject", "description", "category")
+    @classmethod
+    def trim_required_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("This field cannot be blank")
+        return value
+
+
+class TicketAssignmentRequest(BaseModel):
+    assignee_id: int = Field(gt=0)
+
+
+class TicketStatusRequest(BaseModel):
+    status: str = Field(pattern="^(Open|In Progress|Resolved|Closed)$")
+
+
+def ticket_data(ticket: Ticket) -> dict[str, object]:
+    return {
+        "id": ticket.id,
+        "customer_id": ticket.customer_id,
+        "customer_name": ticket.customer.name,
+        "assignee_id": ticket.assignee_id,
+        "assignee_name": ticket.assignee.name if ticket.assignee else None,
+        "subject": ticket.subject,
+        "description": ticket.description,
+        "category": ticket.category,
+        "priority": ticket.priority,
+        "status": ticket.status,
+        "created_at": ticket.created_at,
+        "updated_at": ticket.updated_at,
+    }
 
 
 def seed_demo_users() -> None:
@@ -128,15 +169,137 @@ def current_user(user: Annotated[User, Depends(get_current_user)]) -> dict[str, 
     return public_user(user)
 
 
-@app.get("/api/customer/placeholder")
-def customer_placeholder(
+@app.get("/api/customer/tickets")
+def customer_tickets(
     user: Annotated[User, Depends(require_role("customer"))],
-) -> dict[str, str]:
-    return {"message": f"Welcome, {user.name}. Customer ticket features arrive in Phase 3."}
+    db: Annotated[Session, Depends(get_db)],
+) -> list[dict[str, object]]:
+    tickets = db.scalars(
+        select(Ticket).where(Ticket.customer_id == user.id).order_by(Ticket.updated_at.desc(), Ticket.id.desc())
+    ).all()
+    return [ticket_data(ticket) for ticket in tickets]
 
 
-@app.get("/api/agent/placeholder")
-def agent_placeholder(
+@app.post("/api/customer/tickets", status_code=status.HTTP_201_CREATED)
+def create_ticket(
+    payload: TicketCreateRequest,
+    request: Request,
+    user: Annotated[User, Depends(require_role("customer"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, object]:
+    require_csrf(request)
+    ticket = Ticket(
+        customer_id=user.id,
+        subject=payload.subject,
+        description=payload.description,
+        category=payload.category,
+        priority=payload.priority,
+        status="Open",
+    )
+    db.add(ticket)
+    db.flush()
+    db.add(TicketHistory(ticket_id=ticket.id, changed_by=user.id, field="status", old_value=None, new_value="Open"))
+    db.commit()
+    db.refresh(ticket)
+    return ticket_data(ticket)
+
+
+@app.get("/api/customer/tickets/{ticket_id}")
+def customer_ticket_detail(
+    ticket_id: int,
+    user: Annotated[User, Depends(require_role("customer"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, object]:
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id, Ticket.customer_id == user.id))
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    return ticket_data(ticket)
+
+
+@app.get("/api/agent/tickets")
+def agent_tickets(
+    _user: Annotated[User, Depends(require_role("agent"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[dict[str, object]]:
+    tickets = db.scalars(select(Ticket).order_by(Ticket.updated_at.desc(), Ticket.id.desc())).all()
+    return [ticket_data(ticket) for ticket in tickets]
+
+
+@app.get("/api/agent/tickets/{ticket_id}")
+def agent_ticket_detail(
+    ticket_id: int,
+    _user: Annotated[User, Depends(require_role("agent"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, object]:
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    return ticket_data(ticket)
+
+
+@app.get("/api/agent/agents")
+def available_agents(
+    _user: Annotated[User, Depends(require_role("agent"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[dict[str, str | int]]:
+    agents = db.scalars(select(User).where(User.role == "agent").order_by(User.name)).all()
+    return [public_user(agent) for agent in agents]
+
+
+@app.patch("/api/agent/tickets/{ticket_id}/assignment")
+def assign_ticket(
+    ticket_id: int,
+    payload: TicketAssignmentRequest,
+    request: Request,
     user: Annotated[User, Depends(require_role("agent"))],
-) -> dict[str, str]:
-    return {"message": f"Welcome, {user.name}. Agent ticket features arrive in Phase 3."}
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, object]:
+    require_csrf(request)
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    assignee = db.get(User, payload.assignee_id)
+    if assignee is None or assignee.role != "agent":
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Assignee must be a support agent")
+    old_assignee_id = ticket.assignee_id
+    if old_assignee_id != assignee.id:
+        ticket.assignee_id = assignee.id
+        ticket.updated_at = datetime.now(timezone.utc)
+        db.add(TicketHistory(
+            ticket_id=ticket.id,
+            changed_by=user.id,
+            field="assignee_id",
+            old_value=str(old_assignee_id) if old_assignee_id is not None else None,
+            new_value=str(assignee.id),
+        ))
+    db.commit()
+    db.refresh(ticket)
+    return ticket_data(ticket)
+
+
+@app.patch("/api/agent/tickets/{ticket_id}/status")
+def update_ticket_status(
+    ticket_id: int,
+    payload: TicketStatusRequest,
+    request: Request,
+    user: Annotated[User, Depends(require_role("agent"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, object]:
+    require_csrf(request)
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+    old_status = ticket.status
+    if old_status != payload.status:
+        ticket.status = payload.status
+        ticket.updated_at = datetime.now(timezone.utc)
+        db.add(TicketHistory(
+            ticket_id=ticket.id,
+            changed_by=user.id,
+            field="status",
+            old_value=old_status,
+            new_value=payload.status,
+        ))
+    db.commit()
+    db.refresh(ticket)
+    return ticket_data(ticket)
