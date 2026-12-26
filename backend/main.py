@@ -1,10 +1,13 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
 import secrets
 import os
 from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 try:
     from openai import OpenAI, OpenAIError
 except ImportError:  # Keep core ticketing available if the optional SDK is not installed yet.
@@ -530,3 +533,40 @@ def generate_ai_response(
         ) from exc
 
     return {"suggestion": suggestion.strip()}
+
+
+# Serve the built React app in production, while leaving API-only local
+# development available when the frontend has not been built yet.
+FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+FRONTEND_INDEX = FRONTEND_DIST / "index.html"
+
+if FRONTEND_INDEX.is_file():
+    frontend_assets = FRONTEND_DIST / "assets"
+    if frontend_assets.is_dir():
+        app.mount(
+            "/assets",
+            StaticFiles(directory=frontend_assets),
+            name="frontend-assets",
+        )
+
+    @app.get("/", include_in_schema=False)
+    def frontend_root() -> FileResponse:
+        return FileResponse(FRONTEND_INDEX)
+
+    @app.get("/{frontend_path:path}", include_in_schema=False)
+    def frontend_route(frontend_path: str) -> FileResponse:
+        if frontend_path == "api" or frontend_path.startswith("api/"):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+        resolved_dist = FRONTEND_DIST.resolve()
+        requested_file = (FRONTEND_DIST / frontend_path).resolve()
+        if not requested_file.is_relative_to(resolved_dist):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+        if requested_file.is_file():
+            return FileResponse(requested_file)
+
+        # Missing file-like paths (including absent assets) should stay 404s;
+        # extensionless paths are handled by the React client after refresh.
+        if Path(frontend_path).suffix:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+        return FileResponse(FRONTEND_INDEX)

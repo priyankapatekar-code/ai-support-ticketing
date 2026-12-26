@@ -76,6 +76,35 @@ Set backend variables in the private `backend/.env` file. The launcher loads it 
 | `OPENROUTER_BASE_URL` | No | OpenRouter API base URL; defaults to `https://openrouter.ai/api/v1`. |
 | `OPENROUTER_MODEL` | No | Model identifier; defaults to `openrouter/free`. |
 
+## Render deployment
+
+Create one Render Web Service using the **Python** native runtime and leave the service root at the repository root. The build compiles the React app and installs the backend requirements:
+
+```sh
+npm ci --prefix frontend && npm run build --prefix frontend && pip install -r backend/requirements.txt
+```
+
+Start FastAPI with Render's assigned port:
+
+```sh
+cd backend && uvicorn main:app --host 0.0.0.0 --port $PORT
+```
+
+Set these service environment variables in Render:
+
+| Variable | Render setting |
+| --- | --- |
+| `JWT_SECRET_KEY` | Required; generate a strong random value at least 32 bytes long. |
+| `COOKIE_SECURE` | Set to `true` for Render HTTPS. |
+| `OPENROUTER_API_KEY` | Optional; required only for AI response suggestions. Store it as a server-side secret. |
+| `OPENROUTER_BASE_URL` | Optional; defaults to `https://openrouter.ai/api/v1`. |
+| `OPENROUTER_MODEL` | Optional; defaults to `openrouter/free`. |
+| `PORT` | Set by Render; the start command uses it automatically. |
+
+FastAPI serves the production files from `frontend/dist`; frontend paths such as `/agent` and `/customer` return the React app on refresh. API routes remain served by FastAPI.
+
+**Free-tier storage and availability:** SQLite stays at `backend/support_tickets.db`, which is on Render's ephemeral filesystem. On a Free web service, SQLite data is lost when the service restarts, redeploys, or spins down. Free services cannot attach persistent disks, so use this deployment only with synthetic demo data and expect tickets to reset. Free services also spin down after inactivity, which can make the first request after idle time take longer. Durable SQLite storage would require a paid service with a persistent disk and a configurable database path; this project currently keeps its local SQLite path fixed.
+
 ## Synthetic demo accounts
 
 These seeded accounts and passwords are for local demonstration only.
