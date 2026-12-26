@@ -19,12 +19,12 @@ Excluded: RAG, LangGraph, Redis, microservices, WebSockets, registration, passwo
 - Backend: FastAPI and Pydantic.
 - Storage: SQLite and SQLAlchemy.
 - Authentication: JWT in a short lived HttpOnly cookie, password hashing and CSRF protection; no refresh-token system.
-- AI: OpenAI SDK, called directly from the server without orchestration.
+- AI: OpenRouter, called directly from the server through the OpenAI-compatible Python SDK without orchestration. The API key, base URL, and model are configured in the backend environment.
 - Tests and workflow: Pytest, Codex, Git and GitHub.
 
 ## Architecture
 
-Use a modular monolith. The browser uses the React UI, which calls the FastAPI REST API; FastAPI persists data in SQLite and makes server-side OpenAI calls for the optional response draft. Serve frontend and API on the same origin; use a Vite proxy during development for cookie handling.
+Use a modular monolith. The browser uses the React UI, which calls the FastAPI REST API; FastAPI persists data in SQLite and makes server-side OpenRouter calls through the OpenAI-compatible SDK for the optional response draft. Use a Vite proxy during development for cookie handling.
 
 Modules: authentication, tickets, replies, history, dashboard and AI service. Enforce authorization in every relevant backend endpoint, including ticket history and AI requests.
 
@@ -71,5 +71,5 @@ Target is 360 minutes (6 hours) plus 2 hours contingency, not a guarantee. If co
 
 - The original challenge mentions agent comments and says internal notes need clear separation if implemented. The approved plan explicitly excludes internal notes. This plan uses customer-visible replies only.
 - The system design PDF describes the AI response flow but does not expose schema fields in readable text. The database schema above follows the approved plan's explicit table definitions.
-- The requested `docs/` directory is absent. The supplied source documents are `doc/Final_Project_Plan.pdf`, `doc/system_design.pdf`, and the root challenge DOCX. No source document was changed.
+- Supplied reference documents are `docs/Final_Project_Plan.pdf`, `docs/system_design.pdf`, and `docs/agents and customers.docx`, plus the root challenge DOCX. These documents are references; no source document was changed.
 

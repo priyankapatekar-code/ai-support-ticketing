@@ -8,7 +8,7 @@
 - Validate inputs with Pydantic and handle errors clearly. Enforce permissions in the backend on every relevant endpoint; hiding UI controls is not authorization.
 - Use the defined SQLite schema and foreign keys. Record ticket changes and history in the same transaction.
 - Keep customer replies public. Do not add internal notes, notifications, registration, password reset, RAG, LangGraph, Redis, microservices or WebSockets.
-- Keep OpenAI calls on the server. Label generated text as a suggestion; never auto-send it. Manual replies must work when AI is unavailable.
+- Keep OpenRouter calls on the server through the OpenAI-compatible SDK. Label generated text as a suggestion; never auto-send it. Manual replies must work when AI is unavailable.
 - Preserve JWT short lived HttpOnly cookie authentication, password hashing and CSRF protection. Do not add refresh tokens.
 
 ## Testing requirements
