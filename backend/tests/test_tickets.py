@@ -397,3 +397,109 @@ def test_all_ticket_mutations_require_csrf_and_unauthenticated_access_is_rejecte
     assert client.patch(f"/api/agent/tickets/{ticket_id}/assignment", json={"assignee_id": 4}).status_code == 403
     assert client.patch(f"/api/agent/tickets/{ticket_id}/status", json={"status": "Closed"}).status_code == 403
 
+
+def test_agent_ai_response_uses_ticket_and_conversation_without_saving_suggestion(ticket_client, monkeypatch):
+    client, TestingSession = ticket_client
+    login(client, "customer1@example.test", "customer-pass")
+    ticket = create_ticket(client).json()
+    client.post(
+        f"/api/customer/tickets/{ticket['id']}/messages",
+        json={"message": "I still cannot sign in."},
+        headers=csrf_headers(client),
+    )
+    client.cookies.clear()
+    login(client, "agent1@example.test", "agent-pass")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("OPENROUTER_MODEL", "openrouter/free")
+    captured = {}
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return type("Response", (), {"choices": [type("Choice", (), {
+                "message": type("Message", (), {"content": "Please try signing in again."})()
+            })()]})()
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            captured["client_options"] = kwargs
+            self.chat = type("Chat", (), {"completions": FakeCompletions()})()
+
+    monkeypatch.setattr(main, "OpenAI", FakeOpenAI)
+    response = client.post(
+        f"/api/agent/tickets/{ticket['id']}/ai-response", headers=csrf_headers(client)
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"suggestion": "Please try signing in again."}
+    prompt = captured["messages"][1]["content"]
+    assert ticket["subject"] in prompt
+    assert ticket["description"] in prompt
+    assert "Customer One: I still cannot sign in." in prompt
+    assert "Do not claim" in captured["messages"][0]["content"]
+    assert captured["client_options"]["timeout"] == 20.0
+    assert captured["client_options"]["base_url"] == "https://openrouter.ai/api/v1"
+    assert captured["model"] == "openrouter/free"
+    assert captured["max_tokens"] == 1000
+    with TestingSession() as db:
+        saved = db.scalars(select(TicketMessage).where(TicketMessage.ticket_id == ticket["id"])).all()
+        assert [item.message for item in saved] == ["I still cannot sign in."]
+
+
+def test_ai_response_is_agent_only_and_requires_csrf(ticket_client):
+    client, _TestingSession = ticket_client
+    path = "/api/agent/tickets/1/ai-response"
+    assert client.post(path).status_code == 401
+    login(client, "customer1@example.test", "customer-pass")
+    assert client.post(path, headers=csrf_headers(client)).status_code == 403
+    client.cookies.clear()
+    login(client, "agent1@example.test", "agent-pass")
+    assert client.post(path).status_code == 403
+
+
+def test_ai_response_handles_missing_key_and_manual_reply_still_works(ticket_client, monkeypatch):
+    client, TestingSession = ticket_client
+    login(client, "customer1@example.test", "customer-pass")
+    ticket = create_ticket(client).json()
+    client.cookies.clear()
+    login(client, "agent1@example.test", "agent-pass")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    response = client.post(
+        f"/api/agent/tickets/{ticket['id']}/ai-response", headers=csrf_headers(client)
+    )
+    assert response.status_code == 503
+    assert "manual reply" in response.json()["detail"]
+    sent = client.post(
+        f"/api/agent/tickets/{ticket['id']}/messages",
+        json={"message": "I can help troubleshoot this."},
+        headers=csrf_headers(client),
+    )
+    assert sent.status_code == 201
+    with TestingSession() as db:
+        assert db.scalar(select(TicketMessage).where(
+            TicketMessage.ticket_id == ticket["id"], TicketMessage.message == "I can help troubleshoot this."
+        )) is not None
+
+
+def test_ai_response_handles_openai_failure(ticket_client, monkeypatch):
+    client, _TestingSession = ticket_client
+    login(client, "customer1@example.test", "customer-pass")
+    ticket = create_ticket(client).json()
+    client.cookies.clear()
+    login(client, "agent1@example.test", "agent-pass")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    class FailingOpenAI:
+        def __init__(self, **_kwargs):
+            self.chat = type("Chat", (), {"completions": type("Completions", (), {
+                "create": lambda *_args, **_kwargs: (_ for _ in ()).throw(main.OpenAIError("network down"))
+            })()})()
+
+    monkeypatch.setattr(main, "OpenAI", FailingOpenAI)
+    response = client.post(
+        f"/api/agent/tickets/{ticket['id']}/ai-response", headers=csrf_headers(client)
+    )
+    assert response.status_code == 503
+    assert "manual reply" in response.json()["detail"]
+

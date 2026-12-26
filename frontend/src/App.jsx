@@ -27,6 +27,9 @@ function App() {
   const [category, setCategory] = useState('General')
   const [priority, setPriority] = useState('Medium')
   const [reply, setReply] = useState('')
+  const [aiLoading, setAiLoading] = useState(false)
+  const [aiError, setAiError] = useState('')
+  const [hasAiSuggestion, setHasAiSuggestion] = useState(false)
 
   async function loadCsrfToken() {
     const data = await readJson(await fetch('/api/auth/csrf'))
@@ -56,6 +59,8 @@ function App() {
     const path = user.role === 'agent' ? `/api/agent/tickets/${ticketId}` : `/api/customer/tickets/${ticketId}`
     setDetailLoading(true)
     setError('')
+    setAiError('')
+    setHasAiSuggestion(false)
     try {
       setSelectedTicket(await readJson(await fetch(path)))
     } catch (requestError) {
@@ -178,10 +183,30 @@ function App() {
         body: JSON.stringify({ message: reply }),
       }))
       setReply('')
+      setHasAiSuggestion(false)
       await loadTickets()
       await openTicket(selectedTicket.id)
     } catch (requestError) {
       setError(requestError.message)
+    }
+  }
+
+  async function generateAiResponse() {
+    if (!selectedTicket) return
+    setAiLoading(true)
+    setAiError('')
+    setHasAiSuggestion(false)
+    try {
+      const data = await readJson(await fetch(`/api/agent/tickets/${selectedTicket.id}/ai-response`, {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': csrfToken },
+      }))
+      setReply(data.suggestion)
+      setHasAiSuggestion(true)
+    } catch (requestError) {
+      setAiError(requestError.message)
+    } finally {
+      setAiLoading(false)
     }
   }
 
@@ -345,8 +370,14 @@ function App() {
                     <p>{message.message}</p>
                   </article>)}
                 </div>
+                {isAgent && <div className="ai-suggestion-controls">
+                  <button type="button" className="secondary" disabled={aiLoading} onClick={generateAiResponse}>
+                    {aiLoading ? 'Generating suggestion…' : 'Generate AI Response'}
+                  </button>
+                  {aiError && <p className="error" role="alert">{aiError}</p>}
+                </div>}
                 <form onSubmit={sendReply}>
-                  <label htmlFor="reply">Public reply</label>
+                  <label htmlFor="reply">{hasAiSuggestion ? 'AI-generated suggestion — edit before sending' : 'Public reply'}</label>
                   <textarea id="reply" rows="3" maxLength="10000" required value={reply} onChange={(event) => setReply(event.target.value)} />
                   {error === 'Please enter a message before sending.' && <p className="error" role="alert">{error}</p>}
                   <button type="submit">Send reply</button>

@@ -1,9 +1,17 @@
 from contextlib import asynccontextmanager
 import secrets
+import os
 from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+try:
+    from openai import OpenAI, OpenAIError
+except ImportError:  # Keep core ticketing available if the optional SDK is not installed yet.
+    OpenAI = None
+
+    class OpenAIError(Exception):
+        pass
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -451,3 +459,74 @@ def update_ticket_status(
     db.commit()
     db.refresh(ticket)
     return ticket_data(ticket)
+
+
+@app.post("/api/agent/tickets/{ticket_id}/ai-response")
+def generate_ai_response(
+    ticket_id: int,
+    request: Request,
+    _user: Annotated[User, Depends(require_role("agent"))],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict[str, str]:
+    require_csrf(request)
+    ticket = db.get(Ticket, ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found")
+
+    api_key = os.getenv("OPENROUTER_API_KEY")
+    if not api_key:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI suggestions are unavailable because OPENROUTER_API_KEY is not configured. You can still send a manual reply.",
+        )
+    if OpenAI is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI suggestions are unavailable because the OpenAI SDK is not installed. You can still send a manual reply.",
+        )
+
+    messages = db.scalars(
+        select(TicketMessage)
+        .where(TicketMessage.ticket_id == ticket.id)
+        .order_by(TicketMessage.created_at, TicketMessage.id)
+    ).all()
+    conversation = "\n".join(f"{message.sender.name}: {message.message}" for message in messages)
+    context = (
+        f"Ticket subject: {ticket.subject}\n"
+        f"Ticket description: {ticket.description}\n"
+        f"Conversation:\n{conversation or '(No replies yet)'}"
+    )
+
+    try:
+        client = OpenAI(
+            api_key=api_key,
+            base_url=os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+            timeout=20.0,
+            max_retries=0,
+        )
+        result = client.chat.completions.create(
+            model=os.getenv("OPENROUTER_MODEL", "openrouter/free"),
+            max_tokens=1000,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "Draft a concise, empathetic public support reply based only on the provided ticket. "
+                        "Do not claim that refunds, replacements, investigations, or other actions have been "
+                        "completed unless the conversation explicitly says so. If key details are missing, "
+                        "ask a useful follow-up question. Return only the suggested reply."
+                    ),
+                },
+                {"role": "user", "content": context},
+            ],
+        )
+        suggestion = result.choices[0].message.content if result.choices else None
+        if not suggestion or not suggestion.strip():
+            raise OpenAIError("The AI returned an empty suggestion")
+    except OpenAIError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI suggestions are temporarily unavailable. You can still send a manual reply.",
+        ) from exc
+
+    return {"suggestion": suggestion.strip()}

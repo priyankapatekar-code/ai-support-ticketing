@@ -78,6 +78,9 @@ button.secondary:hover { background: #dbe3ef; }
 .message-item p { margin: .5rem 0 0; white-space: pre-wrap; line-height: 1.5; }
 .history-list li { display: grid; gap: .25rem; font-size: .88rem; overflow-wrap: anywhere; }
 .ticket-section form { margin-top: .8rem; }
+.ai-suggestion-controls { display: grid; justify-items: start; gap: .4rem; margin-top: .8rem; }
+.ai-suggestion-controls .error { margin: 0; }
+button:disabled { cursor: wait; opacity: .65; }
 @media (max-width: 900px) {
   .workspace { padding: 1.4rem .9rem 2.5rem; }
   .columns { grid-template-columns: minmax(220px, .8fr) minmax(0, 1.4fr); gap: .85rem; }
